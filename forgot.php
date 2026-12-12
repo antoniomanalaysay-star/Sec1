@@ -1,5 +1,5 @@
 <?php
-/* Forgot Password: username or email, CAPTCHA, two different security questions, then reset OTP. */
+/* Forgot Password: username or email, CAPTCHA, one security question + repeated answer, then reset OTP. */
 require_once __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/mailer.php';
 
@@ -12,7 +12,7 @@ $dummyHash = '$2y$10$u4ljlJrEFgrj5V6qh5aOpeO1mjTcQmFriFY5Af/gbGQsU1IF7J4nG';
 $values = [
     'username' => '',
     'question1' => '', 'answer1' => '',
-    'question2' => '', 'answer2' => '',
+    'answer1_confirm' => '',
 ];
 $lockSeconds = 0;
 $notice = '';
@@ -32,10 +32,11 @@ if (is_post()) {
     if (!$captchaOk) log_event($pdo, 'CAPTCHA_FAILED', $typed !== '' ? $typed : null, null, 'reset CAPTCHA incorrect');
 
     $identityOk = valid_username($typed) || valid_email($identity);
-    $code1 = $values['question1'];
-    $code2 = $values['question2'];
-    $questionsOk = isset($questions[$code1]) && isset($questions[$code2]) && $code1 !== $code2;
-    $answersOk = valid_auth_answer($values['answer1']) && valid_auth_answer($values['answer2']);
+    $code = $values['question1'];
+    $questionsOk = isset($questions[$code]);
+    $answersOk = valid_auth_answer($values['answer1'])
+        && valid_auth_answer($values['answer1_confirm'])
+        && mb_strtolower(trim($values['answer1'])) === mb_strtolower(trim($values['answer1_confirm']));
     $validForm = $captchaOk && $identityOk && $questionsOk && $answersOk;
 
     $user = null;
@@ -51,21 +52,14 @@ if (is_post()) {
         $columns = ($user && !$accountLocked)
             ? auth_question_columns($pdo, (int)$user['id'])
             : [];
-        $column1 = $columns[$code1] ?? '';
-        $column2 = $columns[$code2] ?? '';
-        $stored1 = ($user && !$accountLocked && $column1 !== '' && !empty($user[$column1]))
-            ? (string)$user[$column1]
+        $column = $columns[$code] ?? '';
+        $stored = ($user && !$accountLocked && $column !== '' && !empty($user[$column]))
+            ? (string)$user[$column]
             : $dummyHash;
-        $stored2 = ($user && !$accountLocked && $column2 !== '' && !empty($user[$column2]))
-            ? (string)$user[$column2]
-            : $dummyHash;
-        $matches = verify_auth_answer($values['answer1'], $stored1)
-            && verify_auth_answer($values['answer2'], $stored2)
-            && $user && !$accountLocked;
+        $matches = verify_auth_answer($values['answer1'], $stored) && $user && !$accountLocked;
     } else {
         /* Keep response shape consistent when the form is invalid. */
         verify_auth_answer($values['answer1'] !== '' ? $values['answer1'] : 'x', $dummyHash);
-        verify_auth_answer($values['answer2'] !== '' ? $values['answer2'] : 'x', $dummyHash);
     }
 
     if ($matches) {
@@ -74,11 +68,11 @@ if (is_post()) {
             'RESET_REQUESTED',
             $typed,
             (int)$user['id'],
-            'questions ' . $code1 . ' and ' . $code2 . ' answered correctly'
+            'question ' . $code . ' answered correctly'
         );
         begin_otp_session((int)$user['id'], (string)$user['email'], 'reset', [
-            'question_code' => $code1,
-            'question_codes' => [$code1, $code2],
+            'question_code' => $code,
+            'question_codes' => [$code],
         ]);
         $otp = issue_otp($pdo, (int)$user['id'], 'reset', (string)$_SESSION['pending_otp']['token']);
         send_otp_email($pdo, (string)$user['email'], $otp, 'reset', (int)$user['id']);
@@ -91,16 +85,11 @@ if (is_post()) {
     $requestFailed = true;
 }
 
-$questionOptions = function (int $index) use ($questions, $values): string {
-    $html = '<option value="">Choose a question</option>';
-    $earlier = $values['question1'] !== '' ? [$values['question1']] : [];
-    foreach ($questions as $qcode => $text) {
-        $selected = $values['question' . $index] === $qcode ? ' selected' : '';
-        $disabled = $index > 1 && in_array($qcode, $earlier, true) ? ' disabled' : '';
-        $html .= '<option value="' . e($qcode) . '"' . $selected . $disabled . '>' . e($text) . '</option>';
-    }
-    return $html;
-};
+$questionOptions = '<option value="">Choose a question</option>';
+foreach ($questions as $qcode => $text) {
+    $selected = $values['question1'] === $qcode ? ' selected' : '';
+    $questionOptions .= '<option value="' . e($qcode) . '"' . $selected . '>' . e($text) . '</option>';
+}
 
 page_start('Forgot Password', 'visitor');
 ?>
@@ -133,32 +122,25 @@ page_start('Forgot Password', 'visitor');
             <input type="text" id="username" name="username" maxlength="100" autocomplete="username"
                    placeholder="Username or email address" value="<?php echo e($values['username']); ?>" required>
 
-            <p class="field-note">Choose two different security questions and answer both.</p>
+            <p class="field-note">Choose one security question and repeat your answer to confirm it.</p>
             <div class="reg-question-grid">
                 <div class="reg-question-block reg-field is-stack">
                     <div class="reg-question-field">
-                        <?php echo required_label('question1', 'First security question'); ?>
+                        <?php echo required_label('question1', 'Security question'); ?>
                         <select id="question1" name="question1" required>
-                            <?php echo $questionOptions(1); ?>
+                            <?php echo $questionOptions; ?>
                         </select>
                     </div>
                     <div class="reg-question-field">
-                        <?php echo required_label('answer1', 'First answer'); ?>
+                        <?php echo required_label('answer1', 'Answer'); ?>
                         <input type="text" id="answer1" name="answer1" maxlength="50"
                                value="<?php echo e($values['answer1']); ?>" required>
                     </div>
-                </div>
-                <div class="reg-question-block reg-field is-stack">
                     <div class="reg-question-field">
-                        <?php echo required_label('question2', 'Second security question'); ?>
-                        <select id="question2" name="question2" required>
-                            <?php echo $questionOptions(2); ?>
-                        </select>
-                    </div>
-                    <div class="reg-question-field">
-                        <?php echo required_label('answer2', 'Second answer'); ?>
-                        <input type="text" id="answer2" name="answer2" maxlength="50"
-                               value="<?php echo e($values['answer2']); ?>" required>
+                        <?php echo required_label('answer1_confirm', 'Repeat answer'); ?>
+                        <input type="text" id="answer1_confirm" name="answer1_confirm" maxlength="50"
+                               value="<?php echo e($values['answer1_confirm']); ?>" required>
+                        <p class="field-note">Type the same answer again.</p>
                     </div>
                 </div>
             </div>

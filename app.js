@@ -228,15 +228,6 @@
         original.addEventListener('input', check);
     });
 
-    /* Forgot password: the two security questions must be different. */
-    var firstQuestion = qs('#question1');
-    var secondQuestion = qs('#question2');
-    if (firstQuestion && secondQuestion) {
-        firstQuestion.addEventListener('change', function () {
-            if (secondQuestion.value === firstQuestion.value) secondQuestion.value = '';
-        });
-    }
-
     /* Registration wizard: one part at a time, with Orgbit star checkpoints. */
     var regForm = qs('.register-form[data-reg-wizard]');
     if (regForm) {

@@ -87,15 +87,21 @@ page_start('Change Password', 'visitor');
             </div>
 
             <?php echo required_label('password', 'New Password'); ?>
-            <input type="password" id="password" name="password" maxlength="64" autocomplete="new-password"
-                   data-password-meter required>
+            <div class="password-wrap">
+                <input type="password" id="password" name="password" maxlength="64" autocomplete="new-password"
+                       data-password-meter required>
+                <?php echo password_toggle_button('password'); ?>
+            </div>
             <div class="meter"><div class="meter-bar" data-meter-bar></div></div>
             <p class="meter-text">Strength: <span data-meter-text>Weak</span></p>
             <?php echo field_error(['password' => $error === 'Mismatch Password' ? '' : $error], 'password'); ?>
 
             <?php echo required_label('confirm_password', 'Re-enter Password'); ?>
-            <input type="password" id="confirm_password" name="confirm_password" maxlength="64"
-                   autocomplete="new-password" data-confirm-password required>
+            <div class="password-wrap">
+                <input type="password" id="confirm_password" name="confirm_password" maxlength="64"
+                       autocomplete="new-password" data-confirm-password required>
+                <?php echo password_toggle_button('confirm_password'); ?>
+            </div>
             <p class="field-note" data-confirm-note></p>
             <?php echo field_error(['confirm_password' => $error === 'Mismatch Password' ? $error : ''], 'confirm_password'); ?>
 

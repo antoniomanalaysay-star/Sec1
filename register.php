@@ -284,8 +284,11 @@ page_start('Register', 'register');
 
                 <div class="reg-field">
                     <?php echo required_label('password', 'Password'); ?>
-                    <input type="password" id="password" name="password" maxlength="64" autocomplete="new-password"
-                           data-password-meter required>
+                    <div class="password-wrap">
+                        <input type="password" id="password" name="password" maxlength="64" autocomplete="new-password"
+                               data-password-meter required>
+                        <?php echo password_toggle_button('password'); ?>
+                    </div>
                     <div class="meter"><div class="meter-bar" data-meter-bar></div></div>
                     <p class="meter-text">Strength: <span data-meter-text>Weak</span></p>
                     <p class="field-note">Use uppercase, lowercase, a number and a symbol.</p>
@@ -294,8 +297,11 @@ page_start('Register', 'register');
 
                 <div class="reg-field">
                     <?php echo required_label('confirm_password', 'Re-enter Password'); ?>
-                    <input type="password" id="confirm_password" name="confirm_password" maxlength="64"
-                           autocomplete="new-password" data-confirm-password required>
+                    <div class="password-wrap">
+                        <input type="password" id="confirm_password" name="confirm_password" maxlength="64"
+                               autocomplete="new-password" data-confirm-password required>
+                        <?php echo password_toggle_button('confirm_password'); ?>
+                    </div>
                     <p class="field-note" data-confirm-note></p>
                     <?php echo field_error($errors, 'confirm_password'); ?>
                 </div>

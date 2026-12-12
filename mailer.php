@@ -28,8 +28,7 @@ function mailer_instance(): PHPMailer {
 function reset_link(): string {
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
     $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-    $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
-    return $scheme . '://' . $host . $dir . '/forgot.php';
+    return $scheme . '://' . $host . '/Sec/forgot.php';
 }
 
 function send_otp_email(PDO $pdo, string $email, string $code, string $purpose, ?int $uid = null): bool {
