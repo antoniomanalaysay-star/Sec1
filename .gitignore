@@ -6,6 +6,6 @@ config.php
 Thumbs.db
 *.swp
 
-# Runtime uploads
-uploads/*
-!uploads/.gitkeep
+# User-uploaded announcement images
+uploads/announcements/*
+!uploads/announcements/index.html

@@ -1,34 +1,37 @@
-# CampusConnect - Stage 1 (Prototype)
+# Orgbit - Stage 2 (Halfway build)
 
-This is the first stage of the project: a **working prototype** that proves the core idea before the security, design and extra features are added in Stage 2 and the final `Sec` system.
+This is the middle stage of the project: the prototype now has real security basics, officer permissions and a much stronger dark interface. It is still **not** the final system - email verification, encryption at rest, IP blocking and the full security console arrive in the last stage (`Sec`).
 
-## What works in this stage
+## What this stage adds to the prototype
 
-- Create an account and sign in (username or email + password)
-- Create an organization and get a 6-character join code
-- Join an organization with a code
-- Owner posts and deletes announcements
-- Owner schedules events and meetings
-- Member list with owner/member roles
-- Leave an organization, remove members, edit organization details
-- Profile page with password change
-- Basic CSRF protection on forms and prepared SQL statements
+- Rebranded, dark Orgbit UI with a sidebar app shell, landing page and auth screens
+- CSRF tokens on every form, plus a honeypot field on login and registration
+- CAPTCHA on login and registration (GD-generated image, hash stored in the session)
+- Tiered login lockouts after repeated failures (3 / 6 / 9 attempts)
+- Activity log table for security events (logins, failures, CAPTCHA, CSRF, resets)
+- Basic admin **Security** page with counters, top failing IPs and a filterable log
+- Announcement comments, with delete rules for owners, officers and authors
+- Announcement image uploads (JPG/PNG/GIF/WEBP, 5 MB max, MIME checked)
+- Monthly calendar for events and meetings, including end time and meeting links
+- Officer permissions per organization: announcements, events, members
+- Password reset through two hashed security questions (3 attempts)
+- Profile page with username change, password strength meter and confirmation check
+- Password policy: 9-64 characters, upper + lower + number + symbol
+- Security headers and a 30-minute idle timeout
+- Privacy notice page and registration consent checkbox
 
-## What is intentionally missing (added later)
+## What is still missing (added in the final `Sec` stage)
 
-- No CAPTCHA, login lockout, IP blocking or activity log
-- No email verification or OTP
-- No password reset via security questions
-- No comments, image uploads or calendar view
-- No officer permissions - only the owner can manage content
-- No separate admin/security dashboard
-- Secrets are stored in `config.php` inside the project folder
-- Light, simple UI
+- Email verification codes (OTP) and a real SMTP flow
+- AES-256 encryption of sensitive fields and external secret storage
+- IP blocking and a read-only, richer security console
+- Three security questions, stronger lockout windows and a stricter 6-minute idle timeout
+- More complete CSP and production hardening
 
 ## Setup with XAMPP
 
 1. Start **Apache** and **MySQL** in XAMPP.
-2. Copy this folder to `htdocs/Sec_Stage1_Prototype` if it is not there already.
+2. Copy this folder to `htdocs/Sec_Stage2_Halfway` if it is not there already.
 3. Copy `config.sample.php` to `config.php`, then edit `config.php` with your local database user and password. `config.php` is ignored by Git and must never be committed.
 4. Import the database:
 
@@ -36,39 +39,53 @@ This is the first stage of the project: a **working prototype** that proves the 
    mysql -u root < database.sql
    ```
 
-   Or in phpMyAdmin: create/select `campusconnect_stage1`, then import `database.sql`.
+   Or in phpMyAdmin: create/select `campusconnect_stage2`, then import `database.sql`.
 
-5. Open <http://localhost/Sec_Stage1_Prototype/>.
+5. Make sure `uploads/announcements/` exists and is writable by Apache.
+6. Open <http://localhost/Sec_Stage2_Halfway/>.
 
 ## Demo accounts
 
-| Role   | Email                          | Password    |
-|--------|--------------------------------|-------------|
-| Owner  | `admin@campusconnect.test`     | `Campus123!`|
-| Member | `maria@campusconnect.test`     | `Campus123!`|
+| Role        | Email                    | Password     |
+|-------------|--------------------------|--------------|
+| Admin       | `admin@orgbit.test`      | `Admin123!`  |
+| Club owner  | `maria@orgbit.test`      | `Member123!` |
+| Officer     | `kevin@orgbit.test`      | `Member123!` |
 
-The seeded organization is **IT Society** with join code **IT2026**.
+Security-question answers for all demo accounts: **Rex** and **Blue**.
+
+Seeded organizations:
+
+- **IT Society** - join code `IT2026`, owned by the admin, Kevin is an officer with announcement + event permissions.
+- **Debate Club** - join code `DBT2026`, owned by Maria, admin is a regular member.
 
 ## Files
 
 ```
 index.php            public landing page
-register.php         account creation
-login.php            sign in
-dashboard.php        overview after sign in
+register.php         registration with security questions and CAPTCHA
+login.php            CAPTCHA, lockout counter and logging
+forgot.php           password reset via security questions
+privacy.php          privacy notice used by the consent checkbox
+captcha.php          GD-generated CAPTCHA image
+dashboard.php        overview with stats, events, announcements, activity
 organizations.php    create / join / list organizations
-organization.php     announcements, events, members, settings
+organization.php     stream, comments, events, members, settings
 announcements.php    feed across all organizations
-events.php           upcoming events
-profile.php          account details and password change
+events.php           month calendar and event list
+activities.php       organization activity feed
+profile.php          account details, username and password
+admin.php            basic security dashboard
 config.sample.php    safe configuration template (copy to config.php)
-config.php           local database connection (ignored by Git)
-helpers.php          shared functions and layout
-style.css            light prototype theme
-app.js               menu toggle and password meter
+config.php           local app config + database connection (ignored by Git)
+helpers.php          shared helpers, logging, lockouts, uploads, layout
+app.css              dark Orgbit-style theme
+app.js               menu, password tools, CAPTCHA refresh, lockout countdown
 database.sql         schema + demo data
 ```
 
-## Next stage
+## Stage progression
 
-Stage 2 (`Sec_Stage2_Halfway`) keeps these features and adds the missing security and usability work. The final stage is the existing `Sec` folder.
+1. **Stage 1 - Prototype** (`Sec_Stage1_Prototype`): light UI, core features, basic CSRF.
+2. **Stage 2 - Halfway** (this folder): dark UI, security basics, comments, uploads, calendar, roles.
+3. **Stage 3 - Final** (`Sec`): OTP email, encryption, IP blocking, full security console and production hardening.

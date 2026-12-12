@@ -1,37 +1,35 @@
 <?php
-/* Prototype events page: simple upcoming list (no calendar yet). */
+/* Stage 2 events page: month calendar and event list. */
 require_once __DIR__ . '/config.php';
 $me = require_login($pdo);
-$uid = (int)$me['id'];
+$userId = (int)$me['id'];
 
-$stmt = $pdo->prepare(
-    'SELECT e.*, o.name AS org_name
-     FROM events e
-     JOIN organization_members m ON m.org_id = e.org_id AND m.user_id = ?
-     JOIN organizations o ON o.id = e.org_id
-     WHERE e.starts_at >= NOW()
-     ORDER BY e.starts_at ASC'
-);
-$stmt->execute([$uid]);
-$events = $stmt->fetchAll();
+[$year, $month] = parse_month($_GET['m'] ?? null);
+$events = events_in_month($pdo, $userId, $year, $month);
+$orgs = my_orgs($pdo, $userId);
+$manage = array_filter($orgs, function ($org) {
+    return $org['role'] === 'owner' || !empty($org['can_events']);
+});
 
-page_start('Events', 'events', $me);
+layout_start($me, 'Events', 'events', 'Every event and meeting from the organizations you belong to.');
 ?>
-<div class="page-head"><div><h1>Upcoming events</h1><p>Events and meetings from all your organizations.</p></div></div>
+<?php if ($manage): ?>
+    <section class="panel mb22">
+        <div class="section-header"><h2>Add an event or meeting</h2></div>
+        <p class="muted small mb12">Pick the organization to schedule it in.</p>
+        <div class="row">
+            <?php foreach ($manage as $org): ?>
+                <a class="btn ghost sm" href="organization.php?id=<?= (int)$org['id'] ?>&amp;tab=events#new"><?= e($org['name']) ?></a>
+            <?php endforeach; ?>
+        </div>
+    </section>
+<?php endif; ?>
+
+<?= render_calendar($events, $year, $month, 'events.php?') ?>
 
 <section class="panel">
-    <?php if (!$events): ?>
-        <p class="empty">Nothing scheduled yet. Open an organization you own to add one.</p>
-    <?php endif; ?>
-    <?php foreach ($events as $event): ?>
-        <div class="event-row">
-            <div class="date-box"><b><?= e(date('j', strtotime($event['starts_at']))) ?></b><small><?= e(date('M', strtotime($event['starts_at']))) ?></small></div>
-            <div class="grow">
-                <b><?= e($event['title']) ?> <span class="chip"><?= e(ucfirst($event['type'])) ?></span></b>
-                <small><?= e(date('D, g:i A', strtotime($event['starts_at']))) ?> - <a href="organization.php?id=<?= (int)$event['org_id'] ?>"><?= e($event['org_name']) ?></a><?= $event['location'] ? ' - ' . e($event['location']) : '' ?></small>
-                <?php if ($event['description']): ?><p class="small"><?= e($event['description']) ?></p><?php endif; ?>
-            </div>
-        </div>
-    <?php endforeach; ?>
+    <div class="section-header"><h2>Scheduled in <?= e(date('F Y', mktime(0, 0, 0, $month, 1, $year))) ?></h2></div>
+    <?php if (!$events): ?><p class="empty">Nothing scheduled this month.</p><?php endif; ?>
+    <?php foreach ($events as $event) echo event_item($event, true); ?>
 </section>
-<?php page_end(); ?>
+<?php layout_end(); ?>
