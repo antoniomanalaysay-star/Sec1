@@ -1,11 +1,14 @@
 # Local configuration and secrets (never commit these)
 config.php
 
+# Personal transfer/backup files
+Sec_transfer_admin_only.sql
+SEC_TRANSFER_README.txt
+
 # OS and editor files
 .DS_Store
 Thumbs.db
 *.swp
 
-# User-uploaded announcement images
+# Runtime uploads
 uploads/announcements/*
-!uploads/announcements/index.html

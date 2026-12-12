@@ -1,182 +1,181 @@
 <?php
-/* Stage 2 password reset using two security questions (no email codes yet). */
-require_once __DIR__ . '/config.php';
-
-if (!empty($_SESSION['user_id'])) {
-    redirect('dashboard.php');
-}
-
-if (isset($_GET['restart'])) {
-    unset($_SESSION['reset']);
-    redirect('forgot.php');
-}
-
-if (is_post()) {
-    csrf_check();
-    $action = (string)($_POST['action'] ?? '');
-
-    if ($action === 'identify') {
-        $identity = trim((string)($_POST['identity'] ?? ''));
-        $stmt = $pdo->prepare('SELECT * FROM users WHERE username = ? OR email = ? LIMIT 1');
-        $stmt->execute([$identity, strtolower($identity)]);
-        $user = $stmt->fetch();
-
-        if ($user) {
-            $_SESSION['reset'] = [
-                'user_id'  => (int)$user['id'],
-                'attempts' => 0,
-                'verified' => false,
-            ];
-            log_event($pdo, 'RESET_REQUESTED', $user['username'], (int)$user['id'], 'security questions shown');
-        } else {
-            flash('error', 'If that account exists, its recovery questions will appear.');
-        }
-        redirect('forgot.php');
-    }
-
-    if ($action === 'verify') {
-        $reset = $_SESSION['reset'] ?? null;
-        if (!$reset || empty($reset['user_id'])) {
-            flash('error', 'Start the password reset again.');
-            redirect('forgot.php?restart=1');
-        }
-
-        $stmt = $pdo->prepare('SELECT * FROM users WHERE id = ?');
-        $stmt->execute([(int)$reset['user_id']]);
-        $user = $stmt->fetch();
-
-        $ok = $user
-            && answer_matches((string)($_POST['answer1'] ?? ''), $user['auth_q1_hash'])
-            && answer_matches((string)($_POST['answer2'] ?? ''), $user['auth_q2_hash']);
-
-        if ($ok) {
-            $_SESSION['reset']['verified'] = true;
-            flash('success', 'Answers verified. Choose a new password.');
-            redirect('forgot.php');
-        }
-
-        $_SESSION['reset']['attempts'] = (int)$reset['attempts'] + 1;
-        if ($_SESSION['reset']['attempts'] >= 3) {
-            unset($_SESSION['reset']);
-            flash('error', 'Too many wrong answers. Start the password reset again.');
-            redirect('forgot.php');
-        }
-        flash('error', 'One or both answers are incorrect. ' . (3 - (int)$_SESSION['reset']['attempts']) . ' attempt(s) left.');
-        redirect('forgot.php');
-    }
-
-    if ($action === 'reset_password') {
-        $reset = $_SESSION['reset'] ?? null;
-        if (!$reset || empty($reset['verified'])) {
-            flash('error', 'Verify your security answers first.');
-            redirect('forgot.php');
-        }
-
-        $password = (string)($_POST['password'] ?? '');
-        $confirm = (string)($_POST['confirm_password'] ?? '');
-
-        if (!valid_password($password)) {
-            flash('error', 'Use 9-64 characters with uppercase, lowercase, a number and a symbol.');
-        } elseif ($password !== $confirm) {
-            flash('error', 'The two passwords do not match.');
-        } else {
-            $pdo->prepare('UPDATE users SET password_hash = ?, updated_at = NOW() WHERE id = ?')
-                ->execute([password_hash($password, PASSWORD_DEFAULT), (int)$reset['user_id']]);
-            $stmt = $pdo->prepare('SELECT username FROM users WHERE id = ?');
-            $stmt->execute([(int)$reset['user_id']]);
-            $username = (string)$stmt->fetchColumn();
-            log_event($pdo, 'PASSWORD_RESET', $username, (int)$reset['user_id'], 'recovered with security questions');
-            unset($_SESSION['reset']);
-            flash('success', 'Password changed. You can sign in now.');
-            redirect('login.php');
-        }
-        redirect('forgot.php');
-    }
-}
-
-$step = 'identify';
-$resetUser = null;
-if (!empty($_SESSION['reset']['user_id'])) {
-    $stmt = $pdo->prepare('SELECT * FROM users WHERE id = ?');
-    $stmt->execute([(int)$_SESSION['reset']['user_id']]);
-    $resetUser = $stmt->fetch();
-    if ($resetUser) {
-        $step = !empty($_SESSION['reset']['verified']) ? 'reset' : 'questions';
-    }
-}
+/* Forgot Password: username or email, CAPTCHA, two different security questions, then reset OTP. */
+require_once __DIR__ . '/bootstrap.php';
+require_once __DIR__ . '/mailer.php';
 
 $questions = [];
-if ($step === 'questions' && $resetUser) {
-    foreach ([$resetUser['auth_q1_code'], $resetUser['auth_q2_code']] as $position => $code) {
-        $stmt = $pdo->prepare('SELECT question FROM security_questions WHERE code = ?');
-        $stmt->execute([$code]);
-        $questions[$position + 1] = (string)$stmt->fetchColumn();
-    }
+foreach ($pdo->query('SELECT code, question FROM auth_questions ORDER BY code') as $row) {
+    $questions[$row['code']] = $row['question'];
 }
 
-page_start('Forgot password');
+$dummyHash = '$2y$10$u4ljlJrEFgrj5V6qh5aOpeO1mjTcQmFriFY5Af/gbGQsU1IF7J4nG';
+$values = [
+    'username' => '',
+    'question1' => '', 'answer1' => '',
+    'question2' => '', 'answer2' => '',
+];
+$lockSeconds = 0;
+$notice = '';
+/* One message for every failure so this step never reveals which part was wrong. */
+$genericError = 'Invalid username, verification answer, or check code.';
+$requestFailed = false;
+
+if (is_post()) {
+    if (trim((string)($_POST['website'] ?? '')) !== '') redirect('forgot.php');
+    csrf_check();
+
+    foreach (array_keys($values) as $key) $values[$key] = trim((string)($_POST[$key] ?? ''));
+    $typed = $values['username'];
+    $identity = mb_strtolower($typed);
+
+    $captchaOk = captcha_verify((string)($_POST['captcha'] ?? ''));
+    if (!$captchaOk) log_event($pdo, 'CAPTCHA_FAILED', $typed !== '' ? $typed : null, null, 'reset CAPTCHA incorrect');
+
+    $identityOk = valid_username($typed) || valid_email($identity);
+    $code1 = $values['question1'];
+    $code2 = $values['question2'];
+    $questionsOk = isset($questions[$code1]) && isset($questions[$code2]) && $code1 !== $code2;
+    $answersOk = valid_auth_answer($values['answer1']) && valid_auth_answer($values['answer2']);
+    $validForm = $captchaOk && $identityOk && $questionsOk && $answersOk;
+
+    $user = null;
+    $matches = false;
+    if ($validForm) {
+        $s = $pdo->prepare('SELECT * FROM users WHERE LOWER(username) = ? OR email = ? ORDER BY id DESC LIMIT 1');
+        $s->execute([$identity, $identity]);
+        $user = $s->fetch(PDO::FETCH_ASSOC) ?: null;
+
+        $accountLocked = $user && !empty($user['locked_until']) && strtotime((string)$user['locked_until']) > time();
+        if ($accountLocked) $lockSeconds = max(1, (int)strtotime((string)$user['locked_until']) - time());
+
+        $columns = ($user && !$accountLocked)
+            ? auth_question_columns($pdo, (int)$user['id'])
+            : [];
+        $column1 = $columns[$code1] ?? '';
+        $column2 = $columns[$code2] ?? '';
+        $stored1 = ($user && !$accountLocked && $column1 !== '' && !empty($user[$column1]))
+            ? (string)$user[$column1]
+            : $dummyHash;
+        $stored2 = ($user && !$accountLocked && $column2 !== '' && !empty($user[$column2]))
+            ? (string)$user[$column2]
+            : $dummyHash;
+        $matches = verify_auth_answer($values['answer1'], $stored1)
+            && verify_auth_answer($values['answer2'], $stored2)
+            && $user && !$accountLocked;
+    } else {
+        /* Keep response shape consistent when the form is invalid. */
+        verify_auth_answer($values['answer1'] !== '' ? $values['answer1'] : 'x', $dummyHash);
+        verify_auth_answer($values['answer2'] !== '' ? $values['answer2'] : 'x', $dummyHash);
+    }
+
+    if ($matches) {
+        log_event(
+            $pdo,
+            'RESET_REQUESTED',
+            $typed,
+            (int)$user['id'],
+            'questions ' . $code1 . ' and ' . $code2 . ' answered correctly'
+        );
+        begin_otp_session((int)$user['id'], (string)$user['email'], 'reset', [
+            'question_code' => $code1,
+            'question_codes' => [$code1, $code2],
+        ]);
+        $otp = issue_otp($pdo, (int)$user['id'], 'reset', (string)$_SESSION['pending_otp']['token']);
+        send_otp_email($pdo, (string)$user['email'], $otp, 'reset', (int)$user['id']);
+        redirect('otp.php');
+    }
+
+    /* Every failure path uses the same message and counts toward the same lockout. */
+    [$seconds] = record_login_failure($pdo, $user, $typed, 'password reset');
+    if ($lockSeconds === 0) $lockSeconds = $seconds;
+    $requestFailed = true;
+}
+
+$questionOptions = function (int $index) use ($questions, $values): string {
+    $html = '<option value="">Choose a question</option>';
+    $earlier = $values['question1'] !== '' ? [$values['question1']] : [];
+    foreach ($questions as $qcode => $text) {
+        $selected = $values['question' . $index] === $qcode ? ' selected' : '';
+        $disabled = $index > 1 && in_array($qcode, $earlier, true) ? ' disabled' : '';
+        $html .= '<option value="' . e($qcode) . '"' . $selected . $disabled . '>' . e($text) . '</option>';
+    }
+    return $html;
+};
+
+page_start('Forgot Password', 'visitor');
 ?>
-<div class="auth-wrap">
-    <div class="auth-art" aria-hidden="true">
-        <div class="auth-star s-a"><?= orgbit_star('forgot-a') ?></div>
-        <div class="auth-star s-b"><?= orgbit_star('forgot-b') ?></div>
-    </div>
+<div class="auth-shell reset-shell">
+    <?php echo auth_art_side('reset'); ?>
 
-    <section class="auth-card">
-        <div class="auth-brand">
-            <div class="brand-mark"><?= orgbit_star('forgot-brand') ?></div>
-            <span><?= e(APP_NAME) ?></span>
-        </div>
+    <section class="form-side reset-side">
+        <?php echo auth_brand('reset'); ?>
+        <h1>Forgot Password</h1>
+        <p class="subtitle">Complete every field below.</p>
 
-        <?php if ($step === 'identify'): ?>
-            <h1>Forgot password</h1>
-            <p class="subtitle">Enter your username or email to see your recovery questions.</p>
-            <?= flash_render() ?>
-            <form method="post" action="forgot.php">
-                <?= csrf_field() ?>
-                <input type="hidden" name="action" value="identify">
-                <label for="identity">Username or email</label>
-                <input type="text" id="identity" name="identity" maxlength="100" required autofocus>
-                <button class="btn btn-block" type="submit">Continue</button>
-            </form>
-            <p class="switch"><a href="login.php">Back to sign in</a></p>
+        <?php if ($notice !== ''): ?><div class="flash success"><?php echo e($notice); ?></div><?php endif; ?>
+        <?php if ($requestFailed): ?><div class="flash error"><?php echo e($genericError); ?></div><?php endif; ?>
+        <?php echo flash_render(); ?>
 
-        <?php elseif ($step === 'questions' && $resetUser): ?>
-            <h1>Recovery questions</h1>
-            <p class="subtitle">Answer both questions for <b><?= e($resetUser['username']) ?></b>.</p>
-            <?= flash_render() ?>
-            <form method="post" action="forgot.php">
-                <?= csrf_field() ?>
-                <input type="hidden" name="action" value="verify">
-                <label for="answer1"><?= e($questions[1] ?? 'Question 1') ?></label>
-                <input type="text" id="answer1" name="answer1" maxlength="50" required autofocus>
-                <label for="answer2"><?= e($questions[2] ?? 'Question 2') ?></label>
-                <input type="text" id="answer2" name="answer2" maxlength="50" required>
-                <button class="btn btn-block" type="submit">Verify answers</button>
-            </form>
-            <p class="switch"><a href="forgot.php?restart=1">Start over</a> &middot; <a href="login.php">Back to sign in</a></p>
-
-        <?php else: ?>
-            <h1>Choose a new password</h1>
-            <p class="subtitle">Your answers were verified. Set a new password.</p>
-            <?= flash_render() ?>
-            <form method="post" action="forgot.php">
-                <?= csrf_field() ?>
-                <input type="hidden" name="action" value="reset_password">
-                <label for="password">New password</label>
-                <div class="password-wrap">
-                    <input type="password" id="password" name="password" maxlength="64" data-password-meter required>
-                    <button type="button" class="password-toggle" data-toggle-password data-password-target="password" aria-label="Show password">Show</button>
-                </div>
-                <div class="meter"><div class="meter-bar" data-meter-bar></div></div>
-                <p class="field-note" data-meter-text>9-64 chars, mixed case, number and symbol.</p>
-                <label for="confirm_password">Confirm new password</label>
-                <input type="password" id="confirm_password" name="confirm_password" maxlength="64" data-confirm-target="password" required>
-                <p class="field-note" data-confirm-note></p>
-                <button class="btn btn-block" type="submit">Change password</button>
-            </form>
-            <p class="switch"><a href="forgot.php?restart=1">Start over</a> &middot; <a href="login.php">Back to sign in</a></p>
+        <?php if ($lockSeconds > 0): ?>
+            <div class="lock-timer" data-countdown="<?php echo (int)$lockSeconds; ?>" data-done-text="You can try again now.">
+                Too many attempts. Try again in <span class="countdown-inline" data-countdown-value="<?php echo (int)$lockSeconds; ?>"><?php echo (int)$lockSeconds; ?></span> seconds.
+            </div>
         <?php endif; ?>
+
+        <form method="post" action="forgot.php">
+            <?php echo csrf_field(); ?>
+            <div class="hp-field" aria-hidden="true">
+                <label for="website">Website</label>
+                <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+            </div>
+
+            <?php echo required_label('username', 'Username or Gmail'); ?>
+            <input type="text" id="username" name="username" maxlength="100" autocomplete="username"
+                   placeholder="Username or email address" value="<?php echo e($values['username']); ?>" required>
+
+            <p class="field-note">Choose two different security questions and answer both.</p>
+            <div class="reg-question-grid">
+                <div class="reg-question-block reg-field is-stack">
+                    <div class="reg-question-field">
+                        <?php echo required_label('question1', 'First security question'); ?>
+                        <select id="question1" name="question1" required>
+                            <?php echo $questionOptions(1); ?>
+                        </select>
+                    </div>
+                    <div class="reg-question-field">
+                        <?php echo required_label('answer1', 'First answer'); ?>
+                        <input type="text" id="answer1" name="answer1" maxlength="50"
+                               value="<?php echo e($values['answer1']); ?>" required>
+                    </div>
+                </div>
+                <div class="reg-question-block reg-field is-stack">
+                    <div class="reg-question-field">
+                        <?php echo required_label('question2', 'Second security question'); ?>
+                        <select id="question2" name="question2" required>
+                            <?php echo $questionOptions(2); ?>
+                        </select>
+                    </div>
+                    <div class="reg-question-field">
+                        <?php echo required_label('answer2', 'Second answer'); ?>
+                        <input type="text" id="answer2" name="answer2" maxlength="50"
+                               value="<?php echo e($values['answer2']); ?>" required>
+                    </div>
+                </div>
+            </div>
+
+            <?php echo required_label('captcha', 'CAPTCHA'); ?>
+            <div class="captcha-row">
+                <input type="text" id="captcha" name="captcha" data-captcha-input maxlength="6"
+                       autocomplete="off" placeholder="Enter the 6 characters" required>
+                <img class="captcha-img" data-captcha-image src="captcha.php" alt="CAPTCHA code"
+                     data-captcha-refresh title="Click for a new code">
+                <button type="button" class="captcha-refresh" data-captcha-refresh>New code</button>
+            </div>
+
+            <button type="submit" class="btn"<?php echo $lockSeconds > 0 ? ' data-lock-disable' : ''; ?>>Send reset code</button>
+        </form>
+
+        <p class="switch"><a href="login.php">Back to log-in</a></p>
     </section>
 </div>
 <?php page_end(); ?>

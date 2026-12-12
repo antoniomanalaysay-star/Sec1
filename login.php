@@ -1,128 +1,146 @@
 <?php
-/* Stage 2 login: CAPTCHA, tiered lockout and activity logging. */
-require_once __DIR__ . '/config.php';
-
-if (!empty($_SESSION['user_id'])) {
-    redirect('dashboard.php');
-}
+/* Step 1 of log-in: username or email, password and CAPTCHA. */
+require_once __DIR__ . '/bootstrap.php';
+require_once __DIR__ . '/mailer.php';
 
 $error = '';
-$typed = '';
 $lockSeconds = 0;
-$attemptInTier = 0;
+$typed = '';
+$showForgot = (int)($_SESSION['login_fail_count'] ?? 0) >= setting_int($pdo, 'forgot_after_failures', 2);
 
 if (is_post()) {
-    if (trim((string)($_POST['website'] ?? '')) !== '') {
-        redirect('login.php');
-    }
+    if (trim((string)($_POST['website'] ?? '')) !== '') redirect('login.php');
     csrf_check();
+    $typed = trim((string)($_POST['username'] ?? ''));
+    $_SESSION['login_typed'] = $typed;
 
-    $typed = trim((string)($_POST['identity'] ?? ''));
-    $password = (string)($_POST['password'] ?? '');
+    if (is_ip_blocked($pdo)) {
+        $lockSeconds = ip_block_seconds_left($pdo);
+        $error = 'Invalid username or password.';
+        $_SESSION['login_fail_count'] = (int)($_SESSION['login_fail_count'] ?? 0) + 1;
 
-    $stmt = $pdo->prepare('SELECT * FROM users WHERE username = ? OR email = ? ORDER BY id DESC LIMIT 1');
-    $stmt->execute([$typed, strtolower($typed)]);
-    $user = $stmt->fetch();
-
-    if ($user) {
-        $lockSeconds = user_lock_seconds($user);
-    }
-
-    if ($user && $lockSeconds > 0) {
-        $error = 'This account is temporarily locked.';
-        $attemptInTier = 3;
     } elseif (!captcha_verify((string)($_POST['captcha'] ?? ''))) {
-        $error = 'The CAPTCHA code is incorrect.';
         log_event($pdo, 'CAPTCHA_FAILED', $typed !== '' ? $typed : null, null, 'login CAPTCHA incorrect');
-        if ($user) {
-            $attemptInTier = ((int)$user['failed_attempts'] % 3) + 1;
-        }
-    } elseif (!$user || !password_verify($password, $user['password_hash'])) {
-        $seconds = record_login_failure($pdo, $user ?: null, $typed, 'password');
-        $lockSeconds = $seconds;
-        $error = 'Incorrect username/email or password.';
-        if ($user) {
-            $attempt = (int)$user['failed_attempts'] + 1;
-            $attemptInTier = (($attempt - 1) % 3) + 1;
-        }
+        record_login_failure($pdo, null, $typed, 'captcha');
+        $_SESSION['login_fail_count'] = (int)($_SESSION['login_fail_count'] ?? 0) + 1;
+        $error = 'Invalid username or password.';
+
     } else {
-        complete_login($pdo, $user);
-        flash('success', 'Welcome back, ' . $user['username'] . '!');
-        redirect('dashboard.php');
+        $identity = mb_strtolower($typed);
+        $s = $pdo->prepare('SELECT * FROM users WHERE LOWER(username) = ? OR email = ? ORDER BY id DESC LIMIT 1');
+        $s->execute([$identity, $identity]);
+        $user = $s->fetch(PDO::FETCH_ASSOC);
+
+        if ($user && !empty($user['locked_until']) && strtotime($user['locked_until']) > time()) {
+            $lockSeconds = max(1, (int)strtotime($user['locked_until']) - time());
+            $error = 'Invalid username or password.';
+            $showForgot = true;
+
+        } elseif (!$user || !password_verify((string)($_POST['password'] ?? ''), $user['password_hash'])) {
+            [$lockSeconds] = record_login_failure($pdo, $user ?: null, $typed, 'password');
+            $_SESSION['login_fail_count'] = (int)($_SESSION['login_fail_count'] ?? 0) + 1;
+            $showForgot = true;
+            $error = 'Invalid username or password.';
+
+        } elseif (empty($user['is_active'])) {
+            record_login_failure($pdo, $user, $typed, 'inactive account');
+            $_SESSION['login_fail_count'] = (int)($_SESSION['login_fail_count'] ?? 0) + 1;
+            $showForgot = true;
+            $error = 'Invalid username or password.';
+
+        } else {
+            reset_login_failures($pdo, (int)$user['id']);
+            unset($_SESSION['login_fail_count'], $_SESSION['login_typed']);
+            begin_otp_session((int)$user['id'], $user['email'], 'login');
+            $code = issue_otp($pdo, (int)$user['id'], 'login', (string)$_SESSION['pending_otp']['token']);
+            send_otp_email($pdo, $user['email'], $code, 'login', (int)$user['id']);
+            redirect('otp.php');
+        }
     }
 }
 
-$showForgot = $attemptInTier > 0;
-page_start('Sign in');
+/* A fresh page load still shows a server-enforced countdown if this IP is blocked. */
+if ($lockSeconds === 0 && is_ip_blocked($pdo)) $lockSeconds = ip_block_seconds_left($pdo);
+
+/* Failed-attempt progress: 1/3, 2/3, 3/3, then restarts for the next tier. */
+$attemptCount = (int)($_SESSION['login_fail_count'] ?? 0);
+$attemptInTier = 0;
+$attemptsLeft = 3;
+if ($attemptCount > 0) {
+    $attemptInTier = ((($attemptCount - 1) % 3) + 1);
+    $attemptsLeft = 3 - $attemptInTier;
+}
+
+page_start('Log in', 'login');
 ?>
-<div class="auth-wrap">
-    <div class="auth-art" aria-hidden="true">
-        <div class="auth-star s-a"><?= orgbit_star('login-a') ?></div>
-        <div class="auth-star s-b"><?= orgbit_star('login-b') ?></div>
-        <div class="auth-star s-c"><?= orgbit_star('login-c') ?></div>
-    </div>
+<div class="auth-shell login-shell">
+    <?php echo auth_art_side('login'); ?>
 
-    <section class="auth-card">
-        <div class="auth-brand">
-            <div class="brand-mark"><?= orgbit_star('login-brand') ?></div>
-            <span><?= e(APP_NAME) ?></span>
-        </div>
-        <h1>Welcome back</h1>
-        <p class="subtitle">Sign in to open your organizations.</p>
+    <section class="form-side login-side">
+        <?php echo auth_brand('login'); ?>
+        <h1>Welcome</h1>
+        <p class="subtitle">Log in to continue.</p>
 
-        <?php if ($error !== '' && $attemptInTier === 0): ?>
-            <div class="flash error"><?= e($error) ?></div>
+        <?php if ($error !== '' && $attemptInTier <= 0): ?>
+            <div class="flash error"><?php echo e($error); ?></div>
         <?php endif; ?>
-
         <?php if ($attemptInTier > 0): ?>
-            <div class="attempt-box<?= $lockSeconds > 0 ? ' locked' : '' ?>">
-                <div class="attempt-counter"><?= $attemptInTier ?>/3</div>
-                <div>
-                    <p class="attempt-title"><?= e($error !== '' ? $error : 'Incorrect username/email or password.') ?></p>
+            <div class="attempt-box<?php echo $lockSeconds > 0 ? ' is-locked' : ''; ?>" data-attempt-badge>
+                <div class="attempt-counter"><?php echo $attemptInTier; ?>/3</div>
+                <div class="attempt-info">
+                    <p class="attempt-reason"><?php echo e($error !== '' ? $error : 'Invalid username or password.'); ?></p>
                     <?php if ($lockSeconds > 0): ?>
-                        <p class="attempt-note">Temporarily locked. Try again in <span data-countdown-value="<?= (int)$lockSeconds ?>"><?= (int)$lockSeconds ?></span> seconds.</p>
+                        <p class="attempt-note">You have been temporarily locked out of the system. Please wait before trying again.</p>
                     <?php else: ?>
-                        <p class="attempt-note"><?= 3 - $attemptInTier ?> attempt<?= (3 - $attemptInTier) === 1 ? '' : 's' ?> left before a short lockout.</p>
+                        <p class="attempt-note"><?php echo $attemptsLeft; ?> attempt<?php echo $attemptsLeft === 1 ? '' : 's'; ?> left before you will be locked out of the system.</p>
                     <?php endif; ?>
                 </div>
             </div>
         <?php endif; ?>
+        <?php echo flash_render(); ?>
 
-        <?= flash_render() ?>
+        <?php if ($lockSeconds > 0): ?>
+            <div class="lock-timer" data-countdown="<?php echo (int)$lockSeconds; ?>" data-done-text="You can try again now.">
+                Try again in <span class="countdown-inline" data-countdown-value="<?php echo (int)$lockSeconds; ?>"><?php echo (int)$lockSeconds; ?></span> seconds.
+            </div>
+        <?php endif; ?>
 
         <form method="post" action="login.php">
-            <?= csrf_field() ?>
+            <?php echo csrf_field(); ?>
             <div class="hp-field" aria-hidden="true">
                 <label for="website">Website</label>
                 <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
             </div>
 
-            <label for="identity">Username or email</label>
-            <input type="text" id="identity" name="identity" maxlength="100" value="<?= e($typed) ?>" required autofocus>
+            <?php echo required_label('username', 'Username or Gmail'); ?>
+            <input type="text" id="username" name="username" maxlength="100" autocomplete="username"
+                   placeholder="Username or email address" value="<?php echo e($typed); ?>" required>
+            <?php echo field_error([], 'username'); ?>
 
-            <label for="password">Password</label>
+            <?php echo required_label('password', 'Password'); ?>
             <div class="password-wrap">
-                <input type="password" id="password" name="password" maxlength="64" required>
-                <button type="button" class="password-toggle" data-toggle-password data-password-target="password" aria-label="Show password">Show</button>
+                <input type="password" id="password" name="password" maxlength="64" autocomplete="current-password" required>
+                <?php echo password_toggle_button('password'); ?>
             </div>
+            <?php echo field_error([], 'password'); ?>
 
-            <label for="captcha">CAPTCHA</label>
+            <?php echo required_label('captcha', 'CAPTCHA'); ?>
             <div class="captcha-row">
-                <input type="text" id="captcha" name="captcha" maxlength="6" autocomplete="off" placeholder="Enter the 6 characters" required>
-                <img class="captcha-img" src="captcha.php" alt="CAPTCHA code" data-captcha-image data-captcha-refresh title="Click for a new code">
+                <input type="text" id="captcha" name="captcha" data-captcha-input maxlength="6"
+                       autocomplete="off" placeholder="Enter the 6 characters" required>
+                <img class="captcha-img" data-captcha-image src="captcha.php" alt="CAPTCHA code"
+                     data-captcha-refresh title="Click for a new code">
                 <button type="button" class="captcha-refresh" data-captcha-refresh>New code</button>
             </div>
+            <?php echo field_error([], 'captcha'); ?>
 
-            <div class="forgot"><a href="forgot.php">Forgot password?</a></div>
-            <button class="btn btn-block" type="submit">Sign in</button>
+            <div class="forgot<?php echo $showForgot ? ' is-alert' : ''; ?>">
+                <a href="forgot.php">Forgot Password?</a>
+            </div>
+            <button type="submit" class="btn" data-lock-disable>Login</button>
         </form>
 
-        <div class="demo-box">
-            <b>Demo accounts</b><br>
-            Admin: admin@orgbit.test / Admin123!<br>
-            Member: maria@orgbit.test / Member123!
-        </div>
-        <p class="switch">New here? <a href="register.php">Create an account</a></p>
+        <p class="switch">Need an account? <a href="register.php">Sign up</a></p>
     </section>
 </div>
 <?php page_end(); ?>
