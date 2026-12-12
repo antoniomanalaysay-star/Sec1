@@ -1,0 +1,11 @@
+# Local configuration and secrets (never commit these)
+config.php
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+
+# Runtime uploads
+uploads/*
+!uploads/.gitkeep
